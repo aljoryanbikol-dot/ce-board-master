@@ -32,7 +32,10 @@ import {
   CreatePlanDtoClass, UpdatePlanDtoClass, PlanDto,
 } from '../dto/plan.dto';
 import { PERM, ROLE_SLUGS } from '../../rbac/rbac.constants';
+import { z } from 'zod';
 import type { AuthenticatedUser } from '../../auth/auth.types';
+
+const AdminMembershipSchema = z.object({ planId: z.string().uuid() });
 
 const ALL_ROLES = [
   ROLE_SLUGS.SUPER_ADMIN, ROLE_SLUGS.ADMIN, ROLE_SLUGS.CONTENT_ADMIN,
@@ -101,6 +104,20 @@ export class SubscriptionController {
     @Body(new ZodValidationPipe(CancelSubscriptionSchema)) body: typeof CancelSubscriptionSchema._type,
   ) {
     return this.subscriptionService.cancel(user, body);
+  }
+
+  @Post('admin/:userId/membership')
+  @HttpCode(HttpStatus.OK)
+  @Roles(ROLE_SLUGS.SUPER_ADMIN, ROLE_SLUGS.ADMIN)
+  @Permissions(PERM.SUBSCRIPTIONS_MANAGE)
+  @ApiOperation({ summary: 'Admin: set a user\'s membership/plan directly (manual grant, no payment)' })
+  @ApiParam({ name: 'userId', description: 'Target user UUID' })
+  async adminSetMembership(
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @CurrentUser() admin: AuthenticatedUser,
+    @Body(new ZodValidationPipe(AdminMembershipSchema)) body: typeof AdminMembershipSchema._type,
+  ) {
+    return this.subscriptionService.adminSetMembership(userId, body.planId, admin.id);
   }
 
   @Get(':id')

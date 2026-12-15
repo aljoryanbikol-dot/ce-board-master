@@ -18,7 +18,7 @@ import {
 import {
   ApiBearerAuth, ApiOperation, ApiParam, ApiQuery, ApiResponse, ApiTags, ApiExcludeEndpoint,
 } from '@nestjs/swagger';
-import { PaymentProviderType } from '@prisma/client';
+import { PaymentProviderType, PaymentStatus } from '@prisma/client';
 import { PaymentService } from '../services/payment.service';
 import { ManualPaymentService } from '../services/manual-payment.service';
 import { z } from 'zod';
@@ -38,6 +38,10 @@ import type { FastifyRequest } from 'fastify';
 const SubmitManualSchema = z.object({
   planId: z.string().uuid(),
   referenceNo: z.string().trim().min(6).max(30).regex(/^[A-Za-z0-9 ]+$/),
+  // The GCash mobile number the transfer was sent from. Optional (older
+  // clients omit it), but when present it is persisted so an approved payment
+  // can always be traced back to the sender, independent of the GCash app.
+  payerMobile: z.string().trim().min(7).max(20).regex(/^[0-9+ ]+$/).optional(),
 });
 const RejectManualSchema = z.object({ reason: z.string().trim().max(300).optional() });
 
@@ -102,6 +106,19 @@ export class PaymentController {
   @ApiOperation({ summary: 'Pending manual GCash payments queue' })
   async pendingManual() {
     return this.manualPayments.listPending();
+  }
+
+  @Get('manual/all')
+  @UseGuards(RolesGuard, PermissionGuard)
+  @ApiBearerAuth('access-token')
+  @Roles(ROLE_SLUGS.SUPER_ADMIN, ROLE_SLUGS.ADMIN)
+  @Permissions(PERM.SUBSCRIPTIONS_MANAGE)
+  @ApiOperation({ summary: 'All manual GCash payments (pending, approved, rejected)' })
+  async allManual(@Query('status') status?: string) {
+    const valid = status && (Object.values(PaymentStatus) as string[]).includes(status)
+      ? (status as PaymentStatus)
+      : undefined;
+    return this.manualPayments.listAll(valid);
   }
 
   @Post('manual/:id/approve')

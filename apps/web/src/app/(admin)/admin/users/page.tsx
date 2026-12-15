@@ -8,6 +8,7 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Trash2, Search, ChevronLeft, ChevronRight, ShieldCheck, BadgeCheck } from 'lucide-react';
 import { usersApi, rolesApi, type UserSummary } from '@/features/admin/api/users-api';
+import { billingApi } from '@/features/billing/api/billing-api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -21,7 +22,7 @@ const LIMIT = 20;
 const statusVariant = (s: string): 'success' | 'warning' | 'destructive' | 'outline' =>
   s === 'active' ? 'success' : s === 'pending' ? 'warning' : s === 'suspended' ? 'destructive' : 'outline';
 
-interface EditState { status: string; isActive: boolean; isVerified: boolean; roleId: string; }
+interface EditState { status: string; isActive: boolean; isVerified: boolean; roleId: string; planId: string; }
 
 export default function UsersAdminPage() {
   const qc = useQueryClient();
@@ -33,12 +34,17 @@ export default function UsersAdminPage() {
   const [stack, setStack] = useState<string[]>([]);
 
   const [editing, setEditing] = useState<UserSummary | null>(null);
-  const [form, setForm] = useState<EditState>({ status: 'active', isActive: true, isVerified: true, roleId: '' });
+  const [form, setForm] = useState<EditState>({ status: 'active', isActive: true, isVerified: true, roleId: '', planId: '' });
   const [confirm, setConfirm] = useState<UserSummary | null>(null);
 
   const rolesQ = useQuery({ queryKey: ['admin', 'roles'], queryFn: () => rolesApi.list() });
   const roles = rolesQ.data ?? [];
   const roleBySlug = new Map(roles.map((r) => [r.slug, r.id]));
+
+  // Active membership plans (Free / Premium Monthly / Board Pass) for the
+  // admin membership selector in the Edit dialog.
+  const plansQ = useQuery({ queryKey: ['admin', 'plans'], queryFn: () => billingApi.plans() });
+  const plans = (plansQ.data ?? []).filter((p) => p.isActive);
 
   const params = { search: q || undefined, status: fStatus || undefined, role: fRole || undefined, cursor: cursor || undefined, limit: LIMIT };
   const listQ = useQuery({ queryKey: ['admin', 'users', params], queryFn: () => usersApi.list(params), placeholderData: (p) => p });
@@ -55,6 +61,10 @@ export default function UsersAdminPage() {
       if (form.roleId && form.roleId !== roleBySlug.get(editing.role)) {
         await usersApi.assignRole(editing.id, form.roleId);
       }
+      // Membership grant is a separate admin action (sets the subscription/plan).
+      if (form.planId) {
+        await usersApi.setMembership(editing.id, form.planId);
+      }
     },
     onSuccess: () => { toast.success('Saved', 'User updated.'); setEditing(null); invalidate(); },
     onError: (e) => toast.fromError(e, 'Could not update user'),
@@ -68,7 +78,7 @@ export default function UsersAdminPage() {
 
   function openEdit(u: UserSummary) {
     setEditing(u);
-    setForm({ status: u.status, isActive: u.isActive ?? true, isVerified: u.isVerified, roleId: '' });
+    setForm({ status: u.status, isActive: u.isActive ?? true, isVerified: u.isVerified, roleId: '', planId: '' });
   }
 
   return (
@@ -158,6 +168,18 @@ export default function UsersAdminPage() {
                 {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
               </select>
               <p className="mt-1 text-xs text-muted-foreground">Selecting a role grants it to the user.</p>
+            </div>
+            <div>
+              <label className="mb-1 block text-sm font-medium">Membership / Payment type</label>
+              <select className={`${selCls} w-full`} value={form.planId} onChange={(e) => setForm((f) => ({ ...f, planId: e.target.value }))}>
+                <option value="">— keep current membership —</option>
+                {plans.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}{p.priceMinor > 0 ? ` — ₱${(p.priceMinor / 100).toLocaleString()}` : ' — Free'}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-xs text-muted-foreground">Sets the membership directly (manual grant, no payment). Activates immediately.</p>
             </div>
             <div className="flex gap-6 text-sm">
               <label className="flex items-center gap-2"><input type="checkbox" checked={form.isActive} onChange={(e) => setForm((f) => ({ ...f, isActive: e.target.checked }))} /> Active</label>

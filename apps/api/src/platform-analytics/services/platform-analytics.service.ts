@@ -27,6 +27,16 @@ const LIVE_SUB_STATUSES = [
   SubscriptionStatus.trialing, SubscriptionStatus.active, SubscriptionStatus.past_due, SubscriptionStatus.grace,
 ];
 
+// Subscribers who have actually PAID. A trialing subscription has premium
+// access but has not paid a peso, so counting it toward MRR or "active
+// subscribers" overstates real revenue — the dashboard was reporting ₱693 /
+// 11 subscribers when only paid, active plans existed. past_due and grace are
+// included: those subscribers paid at least once and are mid-dunning, so their
+// recurring revenue still counts until the subscription actually cancels.
+const PAYING_SUB_STATUSES = [
+  SubscriptionStatus.active, SubscriptionStatus.past_due, SubscriptionStatus.grace,
+];
+
 /** Bounds the "hardest questions/topics" and "subject performance" scans —
  * these previously ran with no date filter at all (a true full-table scan
  * that gets slower forever as attempts accumulate). A year is generous for
@@ -138,7 +148,7 @@ export class PlatformAnalyticsService {
     const [totalAgg, liveSubs, canceledInWindow] = await Promise.all([
       this.prisma.payment.aggregate({ where: { status: 'succeeded', paidAt: { gte: since } }, _sum: { amountMinor: true } }),
       this.prisma.subscription.findMany({
-        where: { status: { in: LIVE_SUB_STATUSES } },
+        where: { status: { in: PAYING_SUB_STATUSES } },
         select: { planId: true, plan: { select: { id: true, name: true, tier: true, interval: true, priceMinor: true } } },
       }),
       this.prisma.subscription.count({ where: { status: SubscriptionStatus.canceled, canceledAt: { gte: since } } }),
@@ -149,9 +159,15 @@ export class PlatformAnalyticsService {
 
     const byPlan = new Map<string, { planId: string; name: string; tier: string; interval: string; subscriberCount: number; mrrMinor: number }>();
     let mrrMinor = 0;
+    let activeSubscribers = 0;
     for (const sub of liveSubs) {
       const p = sub.plan;
-      const multiplier = MONTHLY_EQUIVALENT[p.interval as PlanInterval] ?? 0; // lifetime/custom/free: one-time, excluded from MRR
+      // A free-tier / zero-price subscription is not a paying subscriber, even
+      // when its status is "active". Exclude it from both the subscriber count
+      // and MRR so the figures reflect real revenue.
+      if (p.tier === 'free' || p.priceMinor <= 0) continue;
+      activeSubscribers += 1;
+      const multiplier = MONTHLY_EQUIVALENT[p.interval as PlanInterval] ?? 0; // lifetime/custom: one-time, excluded from MRR
       const planMrr = Math.round(p.priceMinor * multiplier);
       mrrMinor += planMrr;
       const existing = byPlan.get(p.id) ?? { planId: p.id, name: p.name, tier: p.tier, interval: p.interval, subscriberCount: 0, mrrMinor: 0 };
@@ -163,9 +179,45 @@ export class PlatformAnalyticsService {
     return {
       totalMinor: totalAgg._sum.amountMinor ?? 0,
       mrrMinor,
-      activeSubscribers: liveSubs.length,
+      activeSubscribers,
       churnRate,
       byPlan: Array.from(byPlan.values()),
+    };
+  }
+
+  // ── Audit logs ───────────────────────────────────────────────────────────────
+
+  /**
+   * A security-relevant action trail, newest first. Backed by PaymentLog —
+   * the append-only record of every payment state transition (submissions,
+   * approvals, rejections, refunds) — which is the audit surface admins most
+   * need: who approved which GCash payment, and when. Not cached: an audit
+   * trail must always reflect the latest state.
+   */
+  async auditLogs(limit = 100) {
+    const logs = await this.prisma.paymentLog.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: Math.min(Math.max(limit, 1), 500),
+      select: {
+        id: true, action: true, fromStatus: true, toStatus: true,
+        actorId: true, paymentId: true, createdAt: true,
+      },
+    });
+
+    const actorIds = [...new Set(logs.map((l) => l.actorId).filter(Boolean))] as string[];
+    const actors = actorIds.length
+      ? await this.prisma.user.findMany({ where: { id: { in: actorIds } }, select: { id: true, email: true } })
+      : [];
+    const actorEmail = new Map(actors.map((a: { id: string; email: string }) => [a.id, a.email]));
+
+    return {
+      data: logs.map((l) => ({
+        id: l.id,
+        action: l.action,
+        actorEmail: l.actorId ? actorEmail.get(l.actorId) ?? 'unknown' : 'system',
+        resource: `payment:${l.paymentId.slice(0, 8)} (${l.fromStatus ?? '—'} → ${l.toStatus ?? '—'})`,
+        createdAt: l.createdAt,
+      })),
     };
   }
 

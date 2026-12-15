@@ -37,12 +37,18 @@ export interface ManualSubmission {
 export interface ManualPendingRow {
   id: string; email: string; plan: string; amountMinor: number; referenceNo: string; submittedAt: string;
 }
+export interface ManualPaymentRow {
+  id: string; email: string; submittedEmail: string; plan: string; amountMinor: number;
+  status: string; referenceNo: string; payerMobile: string | null;
+  submittedAt: string; settledAt: string | null; settledBy: string | null;
+}
 
 export const billingApi = {
   manualConfig: () => api.data<ManualGcashConfig>(api.get('/payments/manual/config')),
-  manualSubmit: (body: { planId: string; referenceNo: string }) => api.data<{ paymentId: string; status: string; message: string }>(api.post('/payments/manual', body)),
+  manualSubmit: (body: { planId: string; referenceNo: string; payerMobile?: string }) => api.data<{ paymentId: string; status: string; message: string }>(api.post('/payments/manual', body)),
   manualMine: () => api.data<ManualSubmission[]>(api.get('/payments/manual/mine')),
   manualPending: () => api.data<ManualPendingRow[]>(api.get('/payments/manual/pending')),
+  manualAll: (status?: string) => api.data<ManualPaymentRow[]>(api.get('/payments/manual/all', { query: status ? { status } : undefined })),
   manualApprove: (id: string) => api.data(api.post(`/payments/manual/${id}/approve`, {})),
   manualReject: (id: string, reason?: string) => api.data(api.post(`/payments/manual/${id}/reject`, { reason })),
   subscription: () => api.data<Subscription | null>(api.get('/subscriptions/me')),

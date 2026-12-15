@@ -318,6 +318,50 @@ export class SubscriptionService {
     return { planName: plan.name, periodStart: start, periodEnd: end };
   }
 
+  // ── Admin: set a user's membership directly (manual grant) ──────────────────
+
+  /**
+   * Admin override: set a user's membership/plan directly, with no payment.
+   * Used from the admin "Edit user" screen to grant or change a membership
+   * (e.g. comp a Board Pass, move someone to Free). Reuses the same activation
+   * shape as a paid settlement so feature-access and analytics stay correct:
+   * the subscription is activated immediately, autoRenew off (it will not
+   * silently re-bill), and marked provider `manual`. An existing live
+   * subscription is switched in place; otherwise a new one is created.
+   */
+  async adminSetMembership(userId: string, planId: string, actorId: string) {
+    const plan = await this.planService.getRawById(planId);
+    const now = new Date();
+    const isFree = plan.interval === PlanInterval.free || plan.priceMinor === 0;
+    const start = now;
+    const end = this.computePeriodEnd(start, plan.interval, plan.durationDays, plan.fixedExpiryDate);
+
+    const existing = await this.findLiveSubscription(userId);
+    const data = {
+      planId: plan.id,
+      status: SubscriptionStatus.active,
+      currentPeriodStart: start,
+      currentPeriodEnd: end,
+      trialEndsAt: null,
+      graceEndsAt: null,
+      autoRenew: false,
+      providerType: isFree ? null : PaymentProviderType.manual,
+      providerRef: null,
+    };
+
+    const sub = existing
+      ? await this.prisma.subscription.update({ where: { id: existing.id }, data: { ...data, version: { increment: 1 } } })
+      : await this.prisma.subscription.create({ data: { userId, ...data } });
+
+    await this.invalidateActiveCache(userId);
+    this.logger.log({ message: 'Admin set membership', userId, planId: plan.id, actorId });
+    this.eventEmitter.emit(EVENTS.SUBSCRIPTION_ACTIVATED, {
+      subscriptionId: sub.id, userId, planId: plan.id, free: isFree, timestamp: now.toISOString(),
+    });
+
+    return { subscription: this.toDto(sub) };
+  }
+
   // ── Queries ─────────────────────────────────────────────────────────────────
 
   async getMySubscription(user: AuthenticatedUser) {

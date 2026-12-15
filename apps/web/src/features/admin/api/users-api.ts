@@ -36,6 +36,8 @@ export const usersApi = {
   update: (id: string, body: Record<string, unknown>) => api.data<UserSummary>(api.patch(`/users/${id}`, body)),
   remove: (id: string) => api.delete(`/users/${id}`),
   assignRole: (userId: string, roleId: string) => api.data(api.post(`/admin/users/${userId}/roles`, { roleId })),
+  // Admin: set a user's membership/plan directly (manual grant, no payment).
+  setMembership: (userId: string, planId: string) => api.data(api.post(`/subscriptions/admin/${userId}/membership`, { planId })),
   removeRole: (userId: string, roleId: string) => api.data(api.delete(`/admin/users/${userId}/roles/${roleId}`)),
 };
 

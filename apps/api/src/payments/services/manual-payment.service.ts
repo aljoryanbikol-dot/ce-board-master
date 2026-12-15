@@ -56,7 +56,7 @@ export class ManualPaymentService {
   }
 
   /** Student submits a GCash transfer for verification. */
-  async submit(user: AuthenticatedUser, dto: { planId: string; referenceNo: string }) {
+  async submit(user: AuthenticatedUser, dto: { planId: string; referenceNo: string; payerMobile?: string }) {
     const plan = await this.planService.getRawById(dto.planId);
     if (!plan.isActive || plan.priceMinor <= 0) throw PaymentErrors.notFound(dto.planId);
 
@@ -93,7 +93,17 @@ export class ManualPaymentService {
         providerType: PaymentProviderType.manual,
         methodType: PaymentMethodType.gcash,
         providerRef,
-        metadata: { referenceNo, planSlug: plan.slug, channel: 'manual_gcash' },
+        // Persist every detail needed to reconstruct the payment later, so an
+        // approval is never "lost": the GCash reference, the sender's mobile,
+        // the submitter's email, and the amount all live on the record itself
+        // (approved_by / approved_at are written to PaymentLog on settlement).
+        metadata: {
+          referenceNo,
+          payerMobile: dto.payerMobile ?? null,
+          submittedEmail: user.email,
+          planSlug: plan.slug,
+          channel: 'manual_gcash',
+        },
       },
     });
 
@@ -146,6 +156,57 @@ export class ManualPaymentService {
       referenceNo: r.providerRef?.replace('GCASH-', '') ?? '—',
       submittedAt: r.createdAt,
     }));
+  }
+
+  /**
+   * Admin: every manual GCash payment, newest first — pending, approved AND
+   * rejected. The pending-only queue made approved payers "disappear" from the
+   * admin once settled (the record was never lost, only unqueried). This view
+   * surfaces the full history with the GCash reference, the sender's mobile,
+   * the submitted email, the amount, and who approved it and when.
+   */
+  async listAll(status?: PaymentStatus) {
+    const rows = await this.prisma.payment.findMany({
+      where: { providerType: PaymentProviderType.manual, ...(status ? { status } : {}) },
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+      include: {
+        user: { select: { email: true } },
+        subscription: { select: { plan: { select: { name: true } } } },
+        // The settlement transition carries the approving admin's id + timestamp.
+        logs: {
+          where: { action: { in: ['manual_approve', 'manual_reject'] } },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { actorId: true, createdAt: true, action: true },
+        },
+      },
+    });
+
+    // Resolve approver ids → emails in one query.
+    const actorIds = [...new Set(rows.flatMap((r) => r.logs.map((l) => l.actorId).filter(Boolean)))] as string[];
+    const actors = actorIds.length
+      ? await this.prisma.user.findMany({ where: { id: { in: actorIds } }, select: { id: true, email: true } })
+      : [];
+    const actorEmail = new Map(actors.map((a) => [a.id, a.email]));
+
+    return rows.map((r) => {
+      const meta = (r.metadata ?? {}) as { referenceNo?: string; payerMobile?: string | null; submittedEmail?: string };
+      const settle = r.logs[0];
+      return {
+        id: r.id,
+        email: r.user.email,
+        submittedEmail: meta.submittedEmail ?? r.user.email,
+        plan: r.subscription?.plan?.name ?? '—',
+        amountMinor: r.amountMinor,
+        status: r.status,
+        referenceNo: meta.referenceNo ?? r.providerRef?.replace('GCASH-', '') ?? '—',
+        payerMobile: meta.payerMobile ?? null,
+        submittedAt: r.createdAt,
+        settledAt: r.paidAt ?? settle?.createdAt ?? null,
+        settledBy: settle?.actorId ? actorEmail.get(settle.actorId) ?? null : null,
+      };
+    });
   }
 
   async approve(paymentId: string, admin: AuthenticatedUser) {

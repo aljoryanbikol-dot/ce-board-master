@@ -405,8 +405,11 @@ async function main(): Promise<void> {
 
   // Retire the old Sprint 2.5 pricing (pro_monthly/pro_quarterly/pro_annual/lifetime)
   // rather than delete — existing subscriptions still reference these rows.
+  // premium_quarterly is also retired: the customer pricing is deliberately
+  // three options — Free, Premium Monthly (₱99), Board Pass — so Quarterly is
+  // kept in the table (existing subs reference it) but hidden from checkout.
   await prisma.subscriptionPlan.updateMany({
-    where: { slug: { in: ['pro_monthly', 'pro_quarterly', 'pro_annual', 'lifetime'] } },
+    where: { slug: { in: ['pro_monthly', 'pro_quarterly', 'pro_annual', 'lifetime', 'premium_quarterly'] } },
     data: { isActive: false },
   });
 

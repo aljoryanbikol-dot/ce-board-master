@@ -11,11 +11,12 @@ import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { RbacModule } from '../rbac/rbac.module';
 import { PlatformAnalyticsController } from './controllers/platform-analytics.controller';
+import { AdminAuditLogsController } from './controllers/admin-audit-logs.controller';
 import { PlatformAnalyticsService } from './services/platform-analytics.service';
 
 @Module({
   imports: [AuthModule, RbacModule],
-  controllers: [PlatformAnalyticsController],
+  controllers: [PlatformAnalyticsController, AdminAuditLogsController],
   providers: [PlatformAnalyticsService],
 })
 export class PlatformAnalyticsModule {}
