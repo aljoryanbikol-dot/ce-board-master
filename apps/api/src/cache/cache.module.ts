@@ -28,11 +28,24 @@ import type { AppEnvironment } from '../config/configuration';
       imports: [ConfigModule],
       isGlobal: true,
       useFactory: (config: ConfigService<AppEnvironment>) => {
-        const host = config.get('REDIS_HOST', { infer: true });
-        const port = config.get('REDIS_PORT', { infer: true });
-        const password = config.get('REDIS_PASSWORD', { infer: true });
-        const db = config.get('REDIS_DB_CACHE', { infer: true });
-        const tls = config.get('REDIS_TLS', { infer: true });
+        // The Vercel ↔ Upstash marketplace integration injects REST-style
+        // variables (UPSTASH_REDIS_REST_URL/TOKEN, or the KV_REST_API_* aliases)
+        // instead of REDIS_HOST/REDIS_PASSWORD. For Upstash the REST token IS
+        // the Redis password and the REST hostname IS the TCP host (port 6379,
+        // TLS), so fall back to them when the explicit REDIS_* pair is absent.
+        // This lets the integration provision credentials without anyone having
+        // to copy the secret by hand.
+        const restUrl = process.env.UPSTASH_REDIS_REST_URL ?? process.env.KV_REST_API_URL;
+        const restToken = process.env.UPSTASH_REDIS_REST_TOKEN ?? process.env.KV_REST_API_TOKEN;
+        let restHost: string | undefined;
+        try { restHost = restUrl ? new URL(restUrl).hostname : undefined; } catch { restHost = undefined; }
+        const useRest = Boolean(restHost && restToken && !config.get('REDIS_PASSWORD', { infer: true }));
+
+        const host = useRest ? restHost : config.get('REDIS_HOST', { infer: true });
+        const port = useRest ? 6379 : config.get('REDIS_PORT', { infer: true });
+        const password = useRest ? restToken : config.get('REDIS_PASSWORD', { infer: true });
+        const db = useRest ? 0 : config.get('REDIS_DB_CACHE', { infer: true });
+        const tls = useRest ? true : config.get('REDIS_TLS', { infer: true });
 
         // Cache is an optimisation, never a dependency. A managed Redis can
         // lose its credentials or hit a plan quota at any time, and pointing
